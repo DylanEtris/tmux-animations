@@ -1,6 +1,5 @@
 //! Tmux Sweep
 
-use std::time::Instant;
 #[allow(dead_code)]
 #[allow(unused_imports)]
 use std::{
@@ -41,7 +40,7 @@ fn main() -> Result<(), Error> {
         .unwrap();
 
     let mut stdout = stdout();
-    execute!(stdout, cursor::Hide, EnterAlternateScreen, MoveTo(0, 0))?;
+    execute!(stdout, cursor::Hide, EnterAlternateScreen, MoveTo(0, 0),)?;
     let _ = sweep(pane_1, pane_2, &mut stdout, window_width);
     Exec::cmd("tmux")
         .args(&["select-window", "-t", "1"])
@@ -93,7 +92,7 @@ fn sweep(
         stdout.flush()?;
         let proportion = f32::sin((i as f32) / (window_width as f32) * PI);
         let delay = MAX_DELAY_US as f32 - (proportion * (MAX_DELAY_US - MIN_DELAY_US) as f32);
-        sleep(Duration::from_micros(1000000));
+        sleep(Duration::from_micros(delay as u64));
     })
 }
 
@@ -137,23 +136,29 @@ fn sweep_right(
     })
 }
 
+/// Update the pane to add active escapes to each new line.
 fn preprocess_pane(pane: &str) -> String {
     let mut pos = 0;
     let mut result = String::new();
-    let ansi_re = ansi_regex(None);
     let mut active_escapes = String::new();
     while pos < pane.len() {
-        if let Some(m) = ansi_re.find_at(pane, pos) {
-            if m.start() == pos {
-                let seq = &pane[m.start()..m.end()];
-                match seq {
-                    "\u{1b}[0m" => active_escapes.clear(),
-                    _ => active_escapes.push_str(m.as_str()),
-                }
-                result.push_str(seq);
-                pos = m.end();
-                continue;
+        if pane[pos..].starts_with("\x1b") {
+            let mut seq = String::new();
+            let mut ch = pane[pos..].chars().next().unwrap();
+            while ch != 'm' {
+                seq.push(ch);
+                pos += 1;
+                ch = pane[pos..].chars().next().unwrap();
             }
+            seq.push(ch);
+            pos += 1;
+            if seq == "\x1b[0m" {
+                active_escapes.clear();
+            } else {
+                active_escapes.push_str(&seq)
+            }
+            result.push_str(&seq);
+            continue;
         }
         let ch = pane[pos..].chars().next().unwrap();
         result.push(ch);
@@ -166,19 +171,14 @@ fn preprocess_pane(pane: &str) -> String {
 }
 
 fn slice_ansi_line(line: &str, start: usize, len: usize) -> String {
-    //let ansi_re = ansi_escape_sequences::ansi_regex(None);
-    // Regex matches ANSI escape sequences
-
     let mut result = String::new();
     let mut visible_idx = 0;
     let mut pending_escapes = String::new(); // escapes not yet emitted
 
     // We'll work on the raw string, finding escape seqs and chars
-    //let mut match_iter = ansi_re.find_iter(line);
-    //let mut next_match = match_iter.next();
     let mut pos = 0;
     while pos < line.len() {
-        if line[pos..].starts_with("\u{1b}") {
+        if line[pos..].starts_with("\x1b") {
             let mut seq = String::new();
             let mut ch = line[pos..].chars().next().unwrap();
             while ch != 'm' {
@@ -188,10 +188,10 @@ fn slice_ansi_line(line: &str, start: usize, len: usize) -> String {
             }
             seq.push(ch);
             pos += 1;
-            if seq == "\u{1b}[0m" {
+            if seq == "\x1b[0m" && visible_idx <= start {
                 pending_escapes.clear();
             }
-            if visible_idx >= start && visible_idx < start + len {
+            if visible_idx > start && visible_idx < start + len {
                 result.push_str(&seq);
             } else {
                 // Accumulate so we can emit when we enter the window
@@ -201,11 +201,10 @@ fn slice_ansi_line(line: &str, start: usize, len: usize) -> String {
         }
         // It's a visible character
         let ch = line[pos..].chars().next().unwrap();
+        if visible_idx == start {
+            result.push_str(&pending_escapes);
+        }
         if visible_idx >= start && visible_idx < start + len {
-            if !pending_escapes.is_empty() {
-                result.push_str(&pending_escapes);
-                pending_escapes.clear();
-            }
             result.push(ch);
         }
         visible_idx += 1;
