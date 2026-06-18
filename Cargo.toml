@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 ansi-escape-sequences = "0.1.0"
+clap = { version = "4.6.1", features = ["derive"] }
 crossterm = "0.29.0"
 once_cell = "1.21.4"
 pad = "0.1.6"
