@@ -12,7 +12,6 @@ use std::{
 use crossterm::{
     cursor::{self, MoveTo},
     execute,
-    terminal::{Clear, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
 use clap::{Parser, ValueEnum};
@@ -22,8 +21,12 @@ use subprocess::Exec;
 use crate::AnimationType::SweepHorizontal;
 
 const PI: f32 = 3.1415;
-const MIN_DELAY_US: u64 = 100; // us
-const MAX_DELAY_US: u64 = 10000; // us
+const ANIMATION_LENGTH_US: f32 = 200_000.0;
+
+enum SweepDirection {
+    Left,
+    Right,
+}
 
 #[derive(Parser)]
 struct Args {
@@ -81,9 +84,23 @@ fn main() -> Result<(), Error> {
     run_shell(&format!("tmux select-window -t:{}", tmp_window))?;
 
     if from_pane_idx <= to_pane_idx {
-        sweep(pane_1, pane_2, &mut stdout, window_width, window_height)?;
+        sweep(
+            pane_1,
+            pane_2,
+            &mut stdout,
+            window_width,
+            window_height,
+            SweepDirection::Left,
+        )?;
     } else {
-        sweep_right(pane_1, pane_2, &mut stdout, window_width, window_height)?;
+        sweep(
+            pane_1,
+            pane_2,
+            &mut stdout,
+            window_width,
+            window_height,
+            SweepDirection::Right,
+        )?;
     }
     Exec::cmd("tmux")
         .args(&["select-window", "-t", &args.target])
@@ -115,6 +132,7 @@ fn sweep(
     stdout: &mut impl std::io::Write,
     window_width: usize,
     window_height: usize,
+    sweep_direction: SweepDirection,
 ) -> Result<(), Error> {
     let to_pane = pad_pane(&to_pane, window_width, window_height);
     let from_pane = pad_pane(&from_pane, window_width, window_height);
@@ -124,87 +142,78 @@ fn sweep(
     let (from_text, from_escapes) = parse_pane(&from_pane);
     let (to_text, to_escapes) = split_vectors(&to_text, to_escapes);
     let (from_text, from_escapes) = split_vectors(&from_text, from_escapes);
-    let joined_text = from_text
+    let joined_text = match sweep_direction {
+        SweepDirection::Left => from_text
+            .iter()
+            .zip(to_text)
+            .map(|(x, y)| x.to_owned() + &y)
+            .collect::<Vec<String>>(),
+        SweepDirection::Right => to_text
+            .iter()
+            .zip(from_text)
+            .map(|(x, y)| x.to_owned() + &y)
+            .collect::<Vec<String>>(),
+    };
+    let joined_escapes: Vec<Vec<String>> = match sweep_direction {
+        SweepDirection::Left => from_escapes
+            .iter()
+            .zip(to_escapes)
+            .map(|(x, y)| {
+                let mut x = x.clone();
+                x.extend_from_slice(&y);
+                x
+            })
+            .collect(),
+        SweepDirection::Right => to_escapes
+            .iter()
+            .zip(from_escapes)
+            .map(|(x, y)| {
+                let mut x = x.clone();
+                x.extend_from_slice(&y);
+                x
+            })
+            .collect(),
+    };
+    let delays_us = get_frame_delays_us(window_width);
+    let steps: Vec<usize> = match sweep_direction {
+        SweepDirection::Left => (0..window_width).collect(),
+        SweepDirection::Right => (0..window_width).rev().collect(),
+    };
+    let joined_text = joined_text
         .iter()
-        .zip(to_text)
-        .map(|(x, y)| x.to_owned() + &y)
-        .collect::<Vec<String>>();
-    let joined_escapes = from_escapes
-        .iter()
-        .zip(to_escapes)
-        .map(|(x, y)| {
-            let mut x = x.clone();
-            x.extend_from_slice(&y);
-            x
-        })
-        .collect::<Vec<Vec<String>>>();
+        .map(|x| x.chars().collect())
+        .collect::<Vec<Vec<char>>>();
     let mut frame: String = String::new();
-    Ok(for i in 0..window_width {
+    for i in steps {
         let t = Instant::now();
         frame.clear();
+        frame.push_str("\x1b[H");
         fill_frame(window_width, &joined_text, &joined_escapes, &mut frame, i);
 
-        execute!(stdout, MoveTo(0, 0),)?;
         stdout.write_all(frame.as_bytes())?;
-        stdout.flush()?;
-        let proportion = f32::sin((i as f32) / (window_width as f32) * PI);
-        let delay = MAX_DELAY_US as f32 - (proportion * (MAX_DELAY_US - MIN_DELAY_US) as f32);
-        let delay = (delay as u128).saturating_sub(t.elapsed().as_micros());
+        let delay = (delays_us[i] as u128).saturating_sub(t.elapsed().as_micros());
         sleep(Duration::from_micros(delay as u64));
-    })
+    }
+    Ok(())
 }
 
-#[allow(dead_code)]
-fn sweep_right(
-    from_pane: String,
-    to_pane: String,
-    stdout: &mut impl std::io::Write,
-    window_width: usize,
-    window_height: usize,
-) -> Result<(), Error> {
-    let to_pane = pad_pane(&to_pane, window_width, window_height);
-    let from_pane = pad_pane(&from_pane, window_width, window_height);
-    let to_pane = preprocess_pane(&to_pane);
-    let from_pane = preprocess_pane(&from_pane);
-    let (to_text, to_escapes) = parse_pane(&to_pane);
-    let (from_text, from_escapes) = parse_pane(&from_pane);
-    let (to_text, to_escapes) = split_vectors(&to_text, to_escapes);
-    let (from_text, from_escapes) = split_vectors(&from_text, from_escapes);
-    let joined_text = to_text
+fn get_frame_delays_us(num_frames: usize) -> Vec<usize> {
+    let mut weights = Vec::with_capacity(num_frames);
+    for i in 0..num_frames {
+        let sine = 1.0 - f32::sin((i as f32) / (num_frames as f32) * PI);
+        weights.push(sine);
+    }
+    let total_weight: f32 = weights.iter().sum();
+    let delays: Vec<usize> = weights
         .iter()
-        .zip(from_text)
-        .map(|(x, y)| x.to_owned() + &y)
-        .collect::<Vec<String>>();
-    let joined_escapes = to_escapes
-        .iter()
-        .zip(from_escapes)
-        .map(|(x, y)| {
-            let mut x = x.clone();
-            x.extend_from_slice(&y);
-            x
-        })
-        .collect::<Vec<Vec<String>>>();
-    // Not sure why there's a newline at the end, but we're getting rid of it
-    let mut frame: String = String::new();
-    Ok(for i in (0..window_width).rev() {
-        let t = Instant::now();
-        fill_frame(window_width, &joined_text, &joined_escapes, &mut frame, i);
-
-        execute!(stdout, MoveTo(0, 0),)?;
-        stdout.write_all(frame.as_bytes())?;
-        frame.clear();
-
-        stdout.flush()?;
-        let proportion = f32::sin((i as f32) / (window_width as f32) * PI);
-        let delay = MAX_DELAY_US as f32 - (proportion * (MAX_DELAY_US - MIN_DELAY_US) as f32);
-        let delay = (delay as u128).saturating_sub(t.elapsed().as_micros());
-        sleep(Duration::from_micros(delay as u64));
-    })
+        .map(|x| ((x / total_weight) * ANIMATION_LENGTH_US) as usize)
+        .collect();
+    delays
 }
 
 fn fill_frame(
     window_width: usize,
-    lines: &Vec<String>,
+    lines: &Vec<Vec<char>>,
     escapes: &Vec<Vec<String>>,
     frame: &mut String,
     i: usize,
@@ -275,17 +284,15 @@ fn parse_pane(pane: &str) -> (String, Vec<String>) {
 
 fn slice_ansi_line(
     buffer: &mut String,
-    text: &str,
+    text: &Vec<char>,
     escapes: &Vec<String>,
     start: usize,
     len: usize,
 ) {
-    let mut text_pos = 0;
     for i in 0..start + len {
         buffer.push_str(&escapes[i]);
-        let ch = text[text_pos..].chars().next().unwrap();
-        text_pos += ch.len_utf8();
         if i >= start {
+            let ch = text[i];
             buffer.push(ch);
         }
     }
@@ -432,7 +439,7 @@ mod sweep_tests {
         let mut frame = String::with_capacity(9);
         fill_frame(
             3,
-            &vec!["foobarbaz".to_string()],
+            &vec!["foobarbaz".chars().collect()],
             &vec![vec!["\x1b[0m".to_string(); 9]],
             &mut frame,
             3,
@@ -446,7 +453,11 @@ mod sweep_tests {
         let mut frame = String::with_capacity(9);
         fill_frame(
             2,
-            &vec!["foo".to_string(), "bar".to_string(), "baz".to_string()],
+            &vec![
+                "foo".chars().collect(),
+                "bar".chars().collect(),
+                "baz".chars().collect(),
+            ],
             &vec![
                 vec!["\x1b[0m".to_string(); 3],
                 vec!["\x1b[1m".to_string(); 3],
@@ -462,5 +473,12 @@ mod sweep_tests {
         ]
         .join("\n");
         assert_eq!(frame, expected);
+    }
+
+    #[test]
+    fn get_frame_delays_1() {
+        let delays = get_frame_delays_us(20);
+        assert!(delays[10] < delays[0]);
+        assert!(delays[10] < delays[19]);
     }
 }
