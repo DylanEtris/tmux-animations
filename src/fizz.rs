@@ -11,6 +11,7 @@ use crossterm::{
     cursor::MoveTo,
     execute, queue,
     style::{Print, ResetColor, SetBackgroundColor},
+    terminal::DisableLineWrap,
 };
 use rand::seq::SliceRandom;
 
@@ -28,26 +29,10 @@ pub fn fizz(
     let to_pane = pad_pane(&to_pane, window_width, window_height);
 
     let (to_pane_chars, to_pane_escapes) = parse_pane(&to_pane);
-    let num_frames = window_width * window_height * 2;
-    let out_indices = get_random_indices(window_width, window_height);
+    let num_frames = window_width * window_height;
     let in_indices = get_random_indices(window_width, window_height);
-    let delays = get_frame_delays_us(num_frames, animation_length_us);
-    let mut delay_idx = 0;
+    let delay = animation_length_us / num_frames as f32;
     execute!(stdout, ResetColor)?;
-    for (x, y) in out_indices {
-        let t = Instant::now();
-        queue!(
-            stdout,
-            MoveTo(x, y),
-            SetBackgroundColor(crossterm::style::Color::DarkGrey),
-            Print(" ")
-        )?;
-        stdout.flush()?;
-
-        let delay = (delays[delay_idx] as u128).saturating_sub(t.elapsed().as_micros());
-        delay_idx += 1;
-        sleep(Duration::from_micros(delay as u64));
-    }
     for (x, y) in in_indices {
         let t = Instant::now();
         queue!(
@@ -59,8 +44,7 @@ pub fn fizz(
         )?;
         stdout.flush()?;
 
-        let delay = (delays[delay_idx] as u128).saturating_sub(t.elapsed().as_micros());
-        delay_idx += 1;
+        let delay = (delay as u128).saturating_sub(t.elapsed().as_micros());
         sleep(Duration::from_micros(delay as u64));
     }
     Ok(())
