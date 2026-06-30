@@ -1,6 +1,6 @@
 //! Tmux Sweep
 
-use std::fs::OpenOptions;
+use std::{env, fs::OpenOptions, io::stderr, process::exit};
 #[allow(dead_code)]
 #[allow(unused_imports)]
 use std::{
@@ -22,34 +22,60 @@ use tmux_sweep::{
     sweep::{SweepDirection, sweep},
 };
 
-use crate::AnimationType::SweepHorizontal;
-
 const ANIMATION_LENGTH_US: f32 = 200_000.0;
 
 #[derive(Parser)]
 struct Args {
-    #[arg(long, default_value_t=AnimationType::SweepHorizontal)]
+    #[arg(long, default_value_t=AnimationType::Sweep)]
     animation: AnimationType,
 
     #[arg(short, long)]
     target: String,
+
+    #[arg(long, default_value_t = false)]
+    tmux_ui: bool,
 }
 
 #[derive(ValueEnum, Clone)]
 enum AnimationType {
-    SweepHorizontal,
+    Sweep,
+    Fizz,
 }
 
 impl ToString for AnimationType {
     fn to_string(&self) -> String {
         match self {
-            SweepHorizontal => "sweep-horizontal".to_string(),
+            AnimationType::Sweep => "sweep".to_string(),
+            AnimationType::Fizz => "fizz".to_string(),
         }
     }
 }
 
 fn main() -> Result<(), Error> {
+    if !env::var("TMUX").is_ok() {
+        writeln!(stderr(), "Not in a tmux session.")?;
+        exit(1);
+    }
+
     let args = Args::parse();
+    let to_pane_idx: usize = args.target.parse().unwrap();
+    if !window_exists(to_pane_idx) {
+        if args.tmux_ui {
+            run_shell(&format!(
+                "tmux display-message \"can't find window: {to_pane_idx}\""
+            ))?;
+        } else {
+            writeln!(stderr(), "can't find window: {to_pane_idx}")?;
+        }
+        exit(0);
+    }
+
+    let from_pane_idx: usize = run_shell("tmux display-message -p '#{window_index}'")?
+        .parse()
+        .unwrap();
+    if to_pane_idx == from_pane_idx {
+        exit(0)
+    }
 
     let pane_1 = run_shell("tmux capture-pane -peN")?;
     let pane_2 = run_shell(&format!("tmux capture-pane -peN -t:{}", args.target))?;
@@ -59,10 +85,7 @@ fn main() -> Result<(), Error> {
     let window_height = run_shell("tmux display-message -p '#{window_height}'")?
         .parse()
         .unwrap();
-    let from_pane_idx: usize = run_shell("tmux display-message -p '#{window_index}'")?
-        .parse()
-        .unwrap();
-    let to_pane_idx: usize = args.target.parse().unwrap();
+
     let status_format = run_shell("tmux display-message -p '#{status-format[0]}'")?;
     let expanded_status_format = run_shell("tmux display-message -p '#{E:status-format[0]}'")?;
     run_shell(&format!(
@@ -81,36 +104,42 @@ fn main() -> Result<(), Error> {
     stdout.flush()?;
     run_shell(&format!("tmux select-window -t:{}", tmp_window))?;
 
-    //fizz(
-    //    pane_1,
-    //    pane_2,
-    //    &mut stdout,
-    //    window_width,
-    //    window_height,
-    //    ANIMATION_LENGTH_US,
-    //)?;
-
-    if from_pane_idx <= to_pane_idx {
-        sweep(
-            pane_1,
-            pane_2,
-            &mut stdout,
-            window_width,
-            window_height,
-            ANIMATION_LENGTH_US,
-            SweepDirection::Left,
-        )?;
-    } else {
-        sweep(
-            pane_1,
-            pane_2,
-            &mut stdout,
-            window_width,
-            window_height,
-            ANIMATION_LENGTH_US,
-            SweepDirection::Right,
-        )?;
+    match args.animation {
+        AnimationType::Sweep => {
+            if from_pane_idx <= to_pane_idx {
+                sweep(
+                    pane_1,
+                    pane_2,
+                    &mut stdout,
+                    window_width,
+                    window_height,
+                    ANIMATION_LENGTH_US,
+                    SweepDirection::Left,
+                )?;
+            } else {
+                sweep(
+                    pane_1,
+                    pane_2,
+                    &mut stdout,
+                    window_width,
+                    window_height,
+                    ANIMATION_LENGTH_US,
+                    SweepDirection::Right,
+                )?;
+            }
+        }
+        AnimationType::Fizz => {
+            fizz(
+                pane_1,
+                pane_2,
+                &mut stdout,
+                window_width,
+                window_height,
+                ANIMATION_LENGTH_US,
+            )?;
+        }
     }
+
     Exec::cmd("tmux")
         .args(&["select-window", "-t", &args.target])
         .capture()?
@@ -123,6 +152,16 @@ fn main() -> Result<(), Error> {
         status_format
     ))?;
     Ok(())
+}
+
+fn window_exists(to_pane_idx: usize) -> bool {
+    let result = Exec::shell(format!(
+        "tmux list-windows -F '#{{window_index}}' | grep -qw '{to_pane_idx}'"
+    ))
+    .capture()
+    .unwrap();
+    let window_exists = result.success();
+    window_exists
 }
 
 fn run_shell(cmd: &str) -> Result<String, Error> {
