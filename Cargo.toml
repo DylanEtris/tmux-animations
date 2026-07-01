@@ -7,6 +7,9 @@ description = "A tool to switch between tmux windows with animation."
 repository = "https://github.com/DylanEtris/tmux-pane-animations.git"
 keywords = ["tmux", "animation"]
 categories = ["command-line-utilities"]
+exclude = [
+"tmux_animate.gif"
+]
 
 [[bin]]
 name = "tmux_animate"
