@@ -17,7 +17,7 @@ use crossterm::{
 use clap::{Parser, ValueEnum};
 
 use subprocess::Exec;
-use tmux_sweep::{
+use tmux_pane_animations::{
     fizz::fizz,
     sweep::{SweepDirection, sweep},
 };
@@ -31,9 +31,6 @@ struct Args {
 
     #[arg(short, long)]
     target: String,
-
-    #[arg(long, default_value_t = false)]
-    tmux_ui: bool,
 }
 
 #[derive(ValueEnum, Clone)]
@@ -60,13 +57,9 @@ fn main() -> Result<(), Error> {
     let args = Args::parse();
     let to_pane_idx: usize = args.target.parse().unwrap();
     if !window_exists(to_pane_idx) {
-        if args.tmux_ui {
-            run_shell(&format!(
-                "tmux display-message \"can't find window: {to_pane_idx}\""
-            ))?;
-        } else {
-            writeln!(stderr(), "can't find window: {to_pane_idx}")?;
-        }
+        run_shell(&format!(
+            "tmux display-message \"can't find window: {to_pane_idx}\""
+        ))?;
         exit(0);
     }
 

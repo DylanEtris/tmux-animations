@@ -10,12 +10,11 @@ use anstyle_parse::{DefaultCharAccumulator, Parser, Perform};
 use crossterm::{
     cursor::MoveTo,
     execute, queue,
-    style::{Print, ResetColor, SetBackgroundColor},
-    terminal::DisableLineWrap,
+    style::{Print, ResetColor},
 };
 use rand::seq::SliceRandom;
 
-use crate::utils::{get_frame_delays_us, pad_pane};
+use crate::utils::pad_pane;
 
 /// Main fizz animation function
 pub fn fizz(
